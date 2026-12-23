@@ -47,6 +47,8 @@ data class IslandLayout(
     val expandedH: Int,
     val gap: Int,
     val vertical: Boolean,
+    /** Tebal pil (sisi pendek), sama di portrait maupun landscape. */
+    val thickness: Int,
 )
 
 data class Calibration(val offsetX: Float = 0f, val offsetY: Float = 0f, val scale: Float = 1f)
@@ -73,7 +75,7 @@ fun layoutFor(
         val distance = if (align == Align.START) box.centerX else screenW - box.centerX
         return IslandLayout(
             align, max(0, distance - thickness / 2), max(0, box.centerY - long / 2),
-            thickness, long, expandedW, expandedH, box.height, vertical = true,
+            thickness, long, expandedW, expandedH, box.height, vertical = true, thickness = thickness,
         )
     }
 
@@ -92,7 +94,7 @@ fun layoutFor(
             IslandLayout(
                 if (start) Align.START else Align.END, safeX, y,
                 min(gap + dp(116), screenW - safeX), thickness,
-                min(expandedW, screenW - safeX - dp(8)), expandedH, gap, vertical = false,
+                min(expandedW, screenW - safeX - dp(8)), expandedH, gap, vertical = false, thickness = thickness,
             )
         }
         else -> {
@@ -100,7 +102,7 @@ fun layoutFor(
             IslandLayout(
                 Align.CENTER, x, y,
                 min(max(gap + dp(104), dp(132)), expandedW), thickness,
-                expandedW, expandedH, gap, vertical = false,
+                expandedW, expandedH, gap, vertical = false, thickness = thickness,
             )
         }
     }

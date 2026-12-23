@@ -43,8 +43,8 @@ data class UiModel(
     val expanded: Boolean,
     val visible: Boolean,
 ) {
-    val width get() = if (!visible) layout.compactH else if (expanded) layout.expandedW else layout.compactW
-    val height get() = if (!visible) layout.compactH else if (expanded) layout.expandedH else layout.compactH
+    val width get() = if (!visible) layout.thickness else if (expanded) layout.expandedW else layout.compactW
+    val height get() = if (!visible) layout.thickness else if (expanded) layout.expandedH else layout.compactH
 }
 
 class IslandService : AccessibilityService() {
@@ -87,6 +87,7 @@ class IslandService : AccessibilityService() {
     override fun onServiceConnected() {
         windows = getSystemService(WindowManager::class.java)
         profile = scanDevice(this)
+        IslandStore.clearTransient() // jangan putar ulang pesan lama
         createWindow()
 
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler)

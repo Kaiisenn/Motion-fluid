@@ -76,8 +76,8 @@ fun Island(
     val state by models.collectAsState()
     val model = state ?: return
 
-    val width = remember { Animatable(model.layout.compactH.toFloat()) }
-    val height = remember { Animatable(model.layout.compactH.toFloat()) }
+    val width = remember { Animatable(model.layout.thickness.toFloat()) }
+    val height = remember { Animatable(model.layout.thickness.toFloat()) }
     val alpha = remember { Animatable(0f) }
 
     LaunchedEffect(model) {
@@ -106,7 +106,7 @@ fun Island(
         Align.END -> Alignment.TopEnd
     }
     val density = LocalDensity.current
-    val corner = with(density) { (model.layout.compactH / 2f).toDp() }.let { if (model.expanded) 28.dp else it }
+    val corner = with(density) { (model.layout.thickness / 2f).toDp() }.let { if (model.expanded) 28.dp else it }
     val shape = RoundedCornerShape(corner)
 
     Box(Modifier.fillMaxSize(), contentAlignment = alignment) {
@@ -160,7 +160,7 @@ fun Island(
 private fun Compact(item: IslandItem, layout: IslandLayout) {
     val density = LocalDensity.current
     val gap = with(density) { layout.gap.toDp() }
-    val icon = with(density) { (layout.compactH * 0.66f).toDp() }
+    val icon = with(density) { (layout.thickness * 0.66f).toDp() }
     if (layout.vertical) {
         Column(
             Modifier.fillMaxSize().padding(vertical = 6.dp),
@@ -206,7 +206,7 @@ private fun Compact(item: IslandItem, layout: IslandLayout) {
 
 @Composable
 private fun Expanded(item: IslandItem, layout: IslandLayout) {
-    val top = with(LocalDensity.current) { layout.compactH.toDp() }
+    val top = with(LocalDensity.current) { if (layout.vertical) 12.dp else layout.thickness.toDp() }
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = top, bottom = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(item, 40.dp)

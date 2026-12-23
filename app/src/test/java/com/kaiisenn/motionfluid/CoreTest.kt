@@ -26,6 +26,14 @@ class CoreTest {
         assertEquals(HoleKind.SIDE_RIGHT, classify(h, w, bar, listOf(Box(2370, 500, 2460, 580))).kind)
     }
 
+    @Test fun landscapePillKeepsItsThickness() {
+        val hole = classify(h, w, bar, listOf(Box(0, 500, 90, 580)))
+        val layout = layoutFor(h, w, 3f, bar, hole, Calibration())
+        assertTrue(layout.vertical)
+        assertEquals(layout.compactW, layout.thickness)
+        assertTrue(layout.compactH > layout.thickness)
+    }
+
     @Test fun layoutStaysOnScreen() {
         for (box in listOf(Box(40, 0, 130, 90), Box(500, 0, 580, 90), Box(950, 0, 1040, 90))) {
             val layout = layoutFor(w, h, 3f, bar, classify(w, h, bar, listOf(box)), Calibration())
