@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Motion Fluid</string>
-    <string name="accessibility_description">Dipakai hanya untuk menggambar island di atas status bar. Motion Fluid tidak membaca isi layar, tidak mengetik, dan tidak mengirim data apa pun.</string>
+    <string name="accessibility_description">Dipakai hanya untuk menggambar island di atas status bar. Motion Fluid tidak membaca isi layar dan tidak mengetik. Data tidak dikirim ke mana pun, kecuali judul dan artis lagu ke lrclib.net bila fitur lirik diaktifkan.</string>
 </resources>

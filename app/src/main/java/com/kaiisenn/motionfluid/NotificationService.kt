@@ -1,18 +1,40 @@
 package com.kaiisenn.motionfluid
 
+import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
+
+/** Mengirim PendingIntent milik aplikasi lain; aman dipanggil walau sudah kedaluwarsa. */
+fun sendPending(context: Context, intent: PendingIntent, fill: Intent? = null) {
+    runCatching {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+            )
+            intent.send(context, 0, fill, null, null, null, options.toBundle())
+        } else {
+            intent.send(context, 0, fill)
+        }
+    }
+}
 
 class NotificationService : NotificationListenerService() {
 
@@ -26,7 +48,7 @@ class NotificationService : NotificationListenerService() {
     override fun onListenerConnected() {
         instance = this
         runCatching { activeNotifications }.getOrNull()?.forEach { sbn ->
-            toItem(sbn)?.takeIf { it.ongoing }?.let(IslandStore::post)
+            safeItem(sbn)?.takeIf { it.ongoing && it.ttlMs == null }?.let(IslandStore::post)
         }
     }
 
@@ -37,7 +59,7 @@ class NotificationService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val item = toItem(sbn)
+        val item = safeItem(sbn)
         if (item == null) {
             IslandStore.remove(sbn.key)
             return
@@ -59,24 +81,31 @@ class NotificationService : NotificationListenerService() {
         appIcons.evictAll()
     }
 
+    /** Notifikasi aneh dari satu aplikasi tidak boleh menjatuhkan layanan. */
+    private fun safeItem(sbn: StatusBarNotification): IslandItem? = runCatching { toItem(sbn) }.getOrNull()
+
     private fun toItem(sbn: StatusBarNotification): IslandItem? {
         val n = sbn.notification
         if (sbn.packageName == packageName) return null
+        if (sbn.packageName in loadSettings(this).blocked) return null
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
         if (n.visibility == Notification.VISIBILITY_SECRET) return null
 
         val extras = n.extras
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        if (title.isBlank() && text.isBlank()) return null
-
         val token: MediaSession.Token? = if (Build.VERSION.SDK_INT >= 33) {
             extras.getParcelable(Notification.EXTRA_MEDIA_SESSION, MediaSession.Token::class.java)
         } else {
             @Suppress("DEPRECATION") extras.getParcelable(Notification.EXTRA_MEDIA_SESSION)
         }
-        val playing = token != null &&
-            MediaController(this, token).playbackState?.state == PlaybackState.STATE_PLAYING
+        val controller = token?.let { MediaController(this, it) }
+        val meta = controller?.metadata
+        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val text = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        if (title.isBlank() && text.isBlank()) return null
+
+        val playing = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
         val max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
         val progress = if (max > 0) extras.getInt(Notification.EXTRA_PROGRESS, 0).toFloat() / max else null
 
@@ -101,11 +130,22 @@ class NotificationService : NotificationListenerService() {
         }
 
         val ongoing = when (priority) {
-            Priority.MEDIA -> playing
-            Priority.PROGRESS -> sbn.isOngoing
-            Priority.CALL, Priority.TIMER, Priority.NAVIGATION -> sbn.isOngoing
+            Priority.MEDIA -> true
+            Priority.PROGRESS, Priority.CALL, Priority.TIMER, Priority.NAVIGATION -> sbn.isOngoing
             else -> false
         }
+        val kind = when (priority) {
+            Priority.CALL -> Kind.CALL
+            Priority.TIMER -> Kind.TIMER
+            Priority.NAVIGATION -> Kind.NAVIGATION
+            Priority.MEDIA -> Kind.MEDIA
+            Priority.PROGRESS -> Kind.PROGRESS
+            else -> Kind.NOTIFICATION
+        }
+
+        val chrono = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.`when` > 0
+        val chronoBase = if (chrono) SystemClock.elapsedRealtime() + (n.`when` - System.currentTimeMillis()) else null
+        val icon = iconFor(sbn)
 
         return IslandItem(
             key = sbn.key,
@@ -113,15 +153,71 @@ class NotificationService : NotificationListenerService() {
             text = text.take(160),
             priority = priority,
             ongoing = ongoing,
+            kind = kind,
             clearable = sbn.isClearable,
-            icon = iconFor(sbn),
+            icon = icon,
             contentIntent = n.contentIntent,
             mediaToken = token,
             playing = playing,
             progress = progress?.coerceIn(0f, 1f),
             fromNotification = true,
+            actions = actionsFor(n, kind),
+            chronoBase = chronoBase,
+            chronoDown = extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN),
+            accent = if (kind == Kind.MEDIA) icon?.let(::accentOf) else null,
+            glyph = when (kind) {
+                Kind.CALL -> Glyph.PHONE
+                Kind.NAVIGATION -> Glyph.NAV
+                Kind.TIMER -> Glyph.TIMER
+                else -> null
+            },
+            // Musik yang dijeda tetap ada sebentar, lalu menghilang.
+            ttlMs = if (kind == Kind.MEDIA && !playing) 30_000L else null,
         )
     }
+
+    private fun actionsFor(n: Notification, kind: Kind): List<IslandAction> {
+        val result = ArrayList<IslandAction>()
+        if (kind == Kind.MEDIA) return result
+        if (kind == Kind.CALL) {
+            // CallStyle menyimpan tombolnya di extras.
+            listOf("android.answerIntent" to "Jawab", "android.declineIntent" to "Tolak", "android.hangUpIntent" to "Akhiri")
+                .forEach { (key, label) ->
+                    @Suppress("DEPRECATION")
+                    val intent: PendingIntent? = n.extras.getParcelable(key)
+                    if (intent != null) result += IslandAction(label) { sendPending(this, intent) }
+                }
+            if (result.isNotEmpty()) return result
+        }
+        n.actions?.forEach { action ->
+            val intent = action.actionIntent ?: return@forEach
+            val label = action.title?.toString().orEmpty()
+            if (label.isBlank() || result.size >= 3) return@forEach
+            val input: RemoteInput? = action.remoteInputs?.firstOrNull { it.allowFreeFormInput }
+            result += if (input != null) {
+                IslandAction(label, reply = true) { reply ->
+                    if (reply != null) {
+                        val fill = Intent()
+                        RemoteInput.addResultsToIntent(
+                            arrayOf(input), fill,
+                            Bundle().apply { putCharSequence(input.resultKey, reply) },
+                        )
+                        sendPending(this, intent, fill)
+                    }
+                }
+            } else {
+                IslandAction(label) { sendPending(this, intent) }
+            }
+        }
+        return result
+    }
+
+    private fun accentOf(bitmap: Bitmap): Int? = runCatching {
+        val small = Bitmap.createScaledBitmap(bitmap, 12, 12, true)
+        val pixels = IntArray(144)
+        small.getPixels(pixels, 0, 12, 0, 0, 12, 12)
+        vividColor(pixels)
+    }.getOrNull()
 
     private fun iconFor(sbn: StatusBarNotification): Bitmap? = runCatching {
         sbn.notification.getLargeIcon()?.loadDrawable(this)?.let { return@runCatching it.toBitmap(256) }

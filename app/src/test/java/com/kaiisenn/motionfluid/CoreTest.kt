@@ -55,4 +55,36 @@ class CoreTest {
         repeat(30) { list = add(list, Item("n$it", Priority.OTHER, false)) }
         assertEquals(MAX_QUEUE, list.size)
     }
+
+    @Test fun clockFormat() {
+        assertEquals("0:00", formatClock(-5))
+        assertEquals("1:05", formatClock(65_000))
+        assertEquals("1:01:01", formatClock(3_661_000))
+    }
+
+    @Test fun lrcParsing() {
+        val lines = parseLrc("[ar:x]\n[00:12.50]dua\n[00:01.2][01:00.000]satu")
+        assertEquals(listOf(1_200L, 12_500L, 60_000L), lines.map { it.timeMs })
+        assertEquals("dua", lines[1].text)
+        assertEquals(-1, lineAt(lines, 500))
+        assertEquals(1, lineAt(lines, 30_000))
+    }
+
+    @Test fun swipes() {
+        assertEquals(Swipe.LEFT, classifySwipe(-90f, 10f, 40f, 18f))
+        assertEquals(Swipe.UP, classifySwipe(5f, -30f, 40f, 18f))
+        assertEquals(Swipe.DOWN, classifySwipe(30f, 35f, 40f, 18f))
+        assertEquals(Swipe.NONE, classifySwipe(10f, 5f, 40f, 18f))
+    }
+
+    @Test fun deadlines() {
+        assertEquals(5_000L, deadline(1_000, null, ongoing = false, peekMs = 4_000))
+        assertEquals(null, deadline(1_000, null, ongoing = true, peekMs = 4_000))
+        assertEquals(31_000L, deadline(1_000, 30_000, ongoing = true, peekMs = 4_000))
+    }
+
+    @Test fun vividColorSkipsGrey() {
+        assertEquals(null, vividColor(intArrayOf(0xFF808080.toInt(), 0xFF000000.toInt())))
+        assertEquals(0xFFFF0000.toInt(), vividColor(intArrayOf(0xFF808080.toInt(), 0xFF800000.toInt())))
+    }
 }

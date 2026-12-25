@@ -1,7 +1,6 @@
 package com.kaiisenn.motionfluid
 
 import android.accessibilityservice.AccessibilityService
-import android.app.ActivityOptions
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -24,6 +24,8 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.kaiisenn.motionfluid.ui.Island
+import com.kaiisenn.motionfluid.ui.IslandCallbacks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,33 +34,49 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
-data class UiModel(
+/** Satu keadaan island. Sengaja bukan data class: setiap render harus terkirim. */
+class UiModel(
     val item: IslandItem?,
+    val bubble: IslandItem?,
     val layout: IslandLayout,
     val tier: Tier,
+    val settings: AppSettings,
     val expanded: Boolean,
     val visible: Boolean,
+    private val compactW: Int,
+    private val expandedH: Int,
 ) {
-    val width get() = if (!visible) layout.thickness else if (expanded) layout.expandedW else layout.compactW
-    val height get() = if (!visible) layout.thickness else if (expanded) layout.expandedH else layout.compactH
+    val width get() = if (!visible) layout.thickness else if (expanded) layout.expandedW else compactW
+    val height get() = if (!visible) layout.thickness else if (expanded) expandedH else layout.compactH
+
+    /** Window dibuat simetris agar island tetap di tengah saat ada gelembung kedua. */
+    val windowWidth get() = if (bubble != null && visible && !expanded) width + 2 * (layout.thickness * 5 / 4) else width
+
+    fun hidden() = UiModel(item, null, layout, tier, settings, false, false, compactW, expandedH)
 }
 
-class IslandService : AccessibilityService() {
+class IslandService : AccessibilityService(), IslandCallbacks {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val expanded = MutableStateFlow(false)
     private val refresh = MutableStateFlow(0)
+    private val touches = MutableStateFlow(0)
     private val ui = MutableStateFlow<UiModel?>(null)
 
     private lateinit var windows: WindowManager
     private lateinit var profile: DeviceProfile
+    private lateinit var events: SystemEvents
+    lateinit var tools: IslandTools
+        private set
     private var view: ComposeView? = null
     private var owner: OverlayOwner? = null
     private val params = WindowManager.LayoutParams()
+    private var openKey: String? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val rescan = Runnable {
@@ -88,7 +106,10 @@ class IslandService : AccessibilityService() {
         windows = getSystemService(WindowManager::class.java)
         profile = scanDevice(this)
         IslandStore.clearTransient() // jangan putar ulang pesan lama
+        tools = IslandTools(this)
         createWindow()
+        events = SystemEvents(this, tools).also { it.start() }
+        instance = this
 
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, handler)
         prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
@@ -104,25 +125,27 @@ class IslandService : AccessibilityService() {
         )
 
         scope.launch {
-            combine(IslandStore.items, expanded, refresh) { items, open, _ -> items.firstOrNull() to open }
-                .collectLatest { (item, open) -> render(item, open) }
+            combine(IslandStore.items, expanded, refresh) { items, open, _ -> items to open }
+                .collectLatest { (items, open) -> render(items, open) }
         }
-        // Peringatan singkat hilang dari island setelah 4 detik (notifikasinya tetap ada).
+        // Peringatan singkat hilang sendiri (notifikasinya tetap ada di panel).
         scope.launch {
-            combine(IslandStore.items.map { it.firstOrNull() }, expanded) { item, open -> item to open }
-                .distinctUntilChanged { a, b -> a.first?.stamp == b.first?.stamp && a.second == b.second }
-                .collectLatest { (item, open) ->
-                    if (item != null && !item.ongoing && !open) {
-                        delay(4_000)
-                        IslandStore.remove(item.key)
-                    }
+            combine(IslandStore.items, expanded, refresh) { items, open, _ -> items to open }
+                .collectLatest { (items, open) ->
+                    val peek = (loadSettings(this@IslandService).peekSeconds * 1000).toLong()
+                    val held = if (open) items.firstOrNull()?.key else null
+                    val next = items.filter { it.key != held }
+                        .mapNotNull { item -> deadline(item.stamp, item.ttlMs, item.ongoing, peek)?.let { item.key to it } }
+                        .minByOrNull { it.second } ?: return@collectLatest
+                    delay(max(0L, next.second - SystemClock.elapsedRealtime()))
+                    IslandStore.expire(next.first)
                 }
         }
-        // Kartu yang dibiarkan terbuka menutup sendiri.
+        // Kartu yang dibiarkan terbuka menutup sendiri; setiap sentuhan mengulang hitungan.
         scope.launch {
-            expanded.collectLatest { open ->
+            combine(expanded, touches) { open, _ -> open }.collectLatest { open ->
                 if (open) {
-                    delay(8_000)
+                    delay((loadSettings(this@IslandService).collapseSeconds * 1000).toLong())
                     expanded.value = false
                 }
             }
@@ -153,16 +176,7 @@ class IslandService : AccessibilityService() {
             setViewTreeLifecycleOwner(overlayOwner)
             setViewTreeSavedStateRegistryOwner(overlayOwner)
             visibility = View.GONE
-            setContent {
-                Island(
-                    models = ui,
-                    onTap = ::onTap,
-                    onExpand = { expanded.value = true },
-                    onCollapse = { expanded.value = false },
-                    onDismiss = ::onDismiss,
-                    onSettled = ::settle,
-                )
-            }
+            setContent { Island(models = ui, callbacks = this@IslandService, onSettled = ::settle) }
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) expanded.value = false
                 false
@@ -171,53 +185,95 @@ class IslandService : AccessibilityService() {
         windows.addView(view, params)
     }
 
-    private suspend fun render(item: IslandItem?, open: Boolean) {
+    private suspend fun render(items: List<IslandItem>, open: Boolean) {
+        val settings = loadSettings(this)
         val layout = layoutFor(
             profile.screenW, profile.screenH, profile.density, profile.statusBarH,
             profile.hole, loadCalibration(this),
         )
+        fun dp(v: Int) = (v * profile.density).roundToInt()
         val screenOn = getSystemService(PowerManager::class.java).isInteractive
         val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        val shown = if (locked && item?.fromNotification == true) {
-            item.copy(title = "Notifikasi", text = "Buka kunci untuk melihat", icon = null, mediaToken = null, contentIntent = null)
-        } else {
-            item
+        val landscape = profile.screenW > profile.screenH
+
+        val top = items.firstOrNull()
+            ?: if (settings.showIdle) IslandItem("idle", "Motion Fluid", "", 0, ongoing = true, kind = Kind.IDLE, stamp = 0) else null
+        if (open && openKey != null && top?.key != openKey && top?.kind != Kind.CALL) {
+            openKey = null
+            expanded.value = false // render berikutnya menampilkan versi ringkas
+            return
         }
-        val visible = shown != null && screenOn
+        openKey = if (open) top?.key else null
+        val shown = top?.let { if (locked) redact(it) else it }
+        val visible = shown != null && screenOn && !(settings.hideLandscape && landscape)
         if (!visible) expanded.value = false
+        val isOpen = open && visible
 
         val previous = ui.value
+        val item = shown ?: previous?.item
+
+        val compactW = when {
+            layout.vertical || layout.align != Align.CENTER -> layout.compactW
+            item?.kind == Kind.IDLE -> min(max(layout.gap + dp(36), dp(96)), layout.expandedW)
+            item?.kind == Kind.CHARGING || item?.kind == Kind.SYSTEM -> min(max(layout.gap + dp(150), dp(188)), layout.expandedW)
+            else -> layout.compactW
+        }
+        val contentDp = expandedContentDp(
+            item?.kind ?: Kind.IDLE,
+            hasActions = item?.actions?.isNotEmpty() == true,
+            lyrics = settings.lyrics,
+            pinned = settings.pinned.isNotEmpty(),
+        )
+        val expandedH = (if (layout.vertical) dp(12) else layout.thickness) + dp(contentDp)
+
+        val bubble = if (settings.bubble && !isOpen && !locked && !layout.vertical && layout.align == Align.CENTER) {
+            items.drop(1).firstOrNull { it.ongoing }
+        } else {
+            null
+        }
+
         val moved = previous != null && previous.layout.let {
             it.align != layout.align || it.x != layout.x || it.y != layout.y || it.vertical != layout.vertical
         }
         if (moved && previous!!.visible) {
             // Pindah posisi (rotasi/kalibrasi): pudarkan dulu, baru pindahkan window.
-            ui.value = previous.copy(visible = false, expanded = false)
+            ui.value = previous.hidden()
             delay(160)
         }
 
-        val model = UiModel(shown ?: previous?.item, layout, profile.tier, open && visible, visible)
+        val model = UiModel(item, bubble, layout, profile.tier, settings, isOpen, visible, compactW, expandedH)
         params.gravity = Gravity.TOP or when (layout.align) {
             Align.START -> Gravity.LEFT
             Align.CENTER -> Gravity.CENTER_HORIZONTAL
             Align.END -> Gravity.RIGHT
         }
         params.x = layout.x
-        params.y = layout.y
+        params.y = min(layout.y, max(0, profile.screenH - model.height))
         params.preferredDisplayModeId = profile.fastModeId
         if (visible || view?.visibility == View.VISIBLE) {
             // Window dibesarkan sekali ke gabungan ukuran lama dan baru sebelum animasi.
-            resize(maxOf(if (moved) 0 else params.width, model.width), maxOf(if (moved) 0 else params.height, model.height))
+            resize(
+                maxOf(if (moved) 0 else params.width, model.windowWidth),
+                maxOf(if (moved) 0 else params.height, model.height),
+            )
             view?.visibility = View.VISIBLE
         }
         ui.value = model
-        delay(1_200) // pengaman bila animasi tidak pernah selesai
+        delay(2_000) // pengaman bila animasi tidak pernah selesai
         settle(model)
     }
 
+    /** Isi pribadi disembunyikan di layar kunci. */
+    private fun redact(item: IslandItem): IslandItem =
+        if (!item.fromNotification || item.kind == Kind.MEDIA) {
+            item
+        } else {
+            item.copy(title = "Notifikasi", text = "Buka kunci untuk melihat", icon = null, contentIntent = null, actions = emptyList())
+        }
+
     private fun settle(model: UiModel) {
         if (model !== ui.value) return
-        if (model.visible) resize(model.width, model.height) else view?.visibility = View.GONE
+        if (model.visible) resize(model.windowWidth, model.height) else view?.visibility = View.GONE
     }
 
     private fun resize(width: Int, height: Int) {
@@ -227,31 +283,66 @@ class IslandService : AccessibilityService() {
         windows.updateViewLayout(target, params)
     }
 
-    private fun onTap() {
+    override fun onTap() {
         val model = ui.value ?: return
-        if (!model.expanded) {
+        touched()
+        val intent = model.item?.contentIntent
+        if (intent != null && (model.expanded || model.settings.tapOpensApp)) {
+            sendPending(this, intent)
+            expanded.value = false
+        } else {
             expanded.value = true
-            return
         }
-        val intent = model.item?.contentIntent ?: return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 34) {
-                val options = ActivityOptions.makeBasic().setPendingIntentBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
-                )
-                intent.send(this, 0, null, null, null, null, options.toBundle())
-            } else {
-                intent.send()
-            }
-        }
+    }
+
+    override fun expand() {
+        touched()
+        expanded.value = true
+    }
+
+    override fun collapse() {
         expanded.value = false
     }
 
-    private fun onDismiss() {
+    override fun dismiss() {
         val item = ui.value?.item ?: return
         expanded.value = false
-        if (item.fromNotification && item.clearable) NotificationService.dismiss(item.key)
-        IslandStore.remove(item.key)
+        if (item.kind == Kind.IDLE) return
+        if (item.fromNotification && item.clearable && item.kind != Kind.MEDIA) NotificationService.dismiss(item.key)
+        IslandStore.dismiss(item)
+    }
+
+    override fun hide() {
+        val item = ui.value?.item ?: return
+        expanded.value = false
+        if (item.kind != Kind.IDLE) IslandStore.dismiss(item)
+    }
+
+    override fun touched() {
+        touches.value++
+    }
+
+    override fun startTimer(minutes: Int) {
+        expanded.value = false
+        tools.startTimer(minutes * 60_000L)
+    }
+
+    override fun startStopwatch() {
+        expanded.value = false
+        tools.startStopwatch()
+    }
+
+    override fun torchOn() {
+        expanded.value = false
+        tools.setTorch(true)
+    }
+
+    override fun launchApp(packageName: String) {
+        expanded.value = false
+        runCatching {
+            packageManager.getLaunchIntentForPackage(packageName)
+                ?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
     }
 
     private fun scheduleRescan() {
@@ -280,12 +371,21 @@ class IslandService : AccessibilityService() {
     private fun tearDown() {
         val current = view ?: return
         view = null
+        instance = null
         scope.cancel()
         handler.removeCallbacks(rescan)
+        events.stop()
+        tools.release()
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         runCatching { unregisterReceiver(screenReceiver) }
         runCatching { windows.removeView(current) }
         owner?.destroy()
+    }
+
+    companion object {
+        /** Dipakai layar aplikasi untuk tombol tes. */
+        var instance: IslandService? = null
+            private set
     }
 }
