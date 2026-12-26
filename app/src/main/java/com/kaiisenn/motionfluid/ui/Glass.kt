@@ -6,14 +6,9 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -42,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,7 +71,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toIntSize
 import com.kaiisenn.motionfluid.Glyph
 import kotlinx.coroutines.delay
-import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -83,15 +78,13 @@ val Ink = Color(0xFF070912)
 val Accent = Color(0xFF7FE7FF)
 val Muted = Color(0xFFB8BCC8)
 
-/** Latar aurora yang bergerak pelan, sumber warna untuk efek kaca. */
+/**
+ * Latar aurora, sumber warna untuk efek kaca. Hanya bergeser saat pindah halaman:
+ * latar yang bergerak terus memaksa blur kaca dihitung ulang setiap frame.
+ */
 @Composable
-fun Aurora(modifier: Modifier) {
-    val transition = rememberInfiniteTransition(label = "aurora")
-    val phase by transition.animateFloat(
-        0f, (2 * PI).toFloat(),
-        infiniteRepeatable(tween(22_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "phase",
-    )
+fun Aurora(page: Int, modifier: Modifier) {
+    val phase by animateFloatAsState(page * 1.3f, spring(1f, 60f), label = "phase")
     Canvas(modifier.background(Ink)) {
         fun blob(color: Color, x: Float, y: Float, radius: Float) {
             val center = Offset(size.width * x, size.height * y)
@@ -202,13 +195,18 @@ fun Modifier.bounceClick(enabled: Boolean = true, onClick: () -> Unit): Modifier
         .clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
 }
 
+/** Kartu muncul bertahap hanya di halaman pertama, bukan setiap pindah tab. */
+val LocalStagger = compositionLocalOf { true }
+
 /** Muncul bertahap dari bawah. */
 @Composable
 fun Appear(index: Int, content: @Composable () -> Unit) {
-    val progress = remember { Animatable(0f) }
+    val stagger = LocalStagger.current
+    val progress = remember { Animatable(if (stagger) 0f else 1f) }
     LaunchedEffect(Unit) {
-        delay(index * 55L)
-        progress.animateTo(1f, spring(0.75f, 280f))
+        if (progress.value == 1f) return@LaunchedEffect
+        delay(index * 45L)
+        progress.animateTo(1f, spring(0.9f, 300f))
     }
     Box(
         Modifier.graphicsLayer {

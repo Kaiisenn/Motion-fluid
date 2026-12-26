@@ -4,18 +4,19 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -62,16 +63,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -137,6 +142,26 @@ fun accentFor(item: IslandItem?, settings: AppSettings): Color =
 
 /** Kulit island: hitam, kaca, atau berwarna. Bagian atas tetap gelap agar menyatu dengan kamera. */
 fun Modifier.islandSurface(settings: AppSettings, accent: Color, shape: Shape): Modifier {
+    val (body, rim) = skinBrushes(settings, accent)
+    return clip(shape).background(body).border(1.dp, rim, shape)
+}
+
+/** Kulit yang sama, tetapi sudutnya dibaca di fase gambar: animasi tanpa rekomposisi tiap frame. */
+private fun Modifier.islandSkin(settings: AppSettings, accent: Color, corner: () -> Float): Modifier {
+    val (body, rim) = skinBrushes(settings, accent)
+    return graphicsLayer {
+        clip = true
+        shape = RoundedCornerShape(corner().coerceAtLeast(0f))
+    }.drawWithContent {
+        val line = 1.dp.toPx()
+        val radius = (corner().coerceIn(0f, size.minDimension / 2) - line / 2).coerceAtLeast(0f)
+        drawRect(body)
+        drawContent()
+        drawRoundRect(rim, Offset(line / 2, line / 2), Size(size.width - line, size.height - line), CornerRadius(radius), style = Stroke(line))
+    }
+}
+
+private fun skinBrushes(settings: AppSettings, accent: Color): Pair<Brush, Brush> {
     val a = settings.opacity
     val body = when (settings.style) {
         IslandStyle.BLACK -> Brush.verticalGradient(listOf(Color.Black, Color.Black, Color(0xF50B0D12)))
@@ -156,7 +181,7 @@ fun Modifier.islandSurface(settings: AppSettings, accent: Color, shape: Shape): 
         start = Offset.Zero,
         end = Offset.Infinite,
     )
-    return clip(shape).background(body).border(1.dp, rim, shape)
+    return body to rim
 }
 
 @Composable
@@ -171,6 +196,9 @@ fun Island(models: StateFlow<UiModel?>, callbacks: IslandCallbacks, onSettled: (
     val alpha = remember { Animatable(0f) }
     val drag = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     val bubble = remember { Animatable(0f) }
+    val top = remember { Animatable(model.top.toFloat()) }
+    val corner = remember { Animatable(model.layout.thickness / 2f) }
+    val density = LocalDensity.current
     var pressed by remember { mutableStateOf(false) }
     val press by animateFloatAsState(if (pressed) 0.95f else 1f, spring(0.45f, 700f), label = "press")
     val scope = rememberCoroutineScope()
@@ -189,27 +217,31 @@ fun Island(models: StateFlow<UiModel?>, callbacks: IslandCallbacks, onSettled: (
                 // Saat mengecil jangan terlalu memantul supaya pil tidak lebih kecil dari kamera.
                 spring(if (growing) motion.damping else maxOf(motion.damping, 0.9f), motion.stiffness * speed * speed)
             }
+            // Tinggi sedikit menyusul lebar supaya perubahan bentuknya terasa cair.
+            val follow: AnimationSpec<Float> = if (model.tier == Tier.C) {
+                tween(200)
+            } else {
+                spring(if (growing) motion.damping else maxOf(motion.damping, 0.9f), motion.stiffness * speed * speed * 0.8f)
+            }
+            val radius = if (model.expanded) with(density) { model.settings.corner.dp.toPx() } else model.layout.thickness / 2f
             launch { width.animateTo(model.width.toFloat(), spec) }
-            launch { height.animateTo(model.height.toFloat(), spec) }
+            launch { height.animateTo(model.height.toFloat(), follow) }
+            launch { corner.animateTo(radius, spring(1f, motion.stiffness * speed * speed)) }
+            // Saat tersembunyi (misalnya rotasi) langsung pindah, tidak meluncur.
+            launch { if (alpha.value < 0.05f) top.snapTo(model.top.toFloat()) else top.animateTo(model.top.toFloat(), follow) }
             launch { alpha.animateTo(if (model.visible) 1f else 0f, tween(110)) }
             launch { bubble.animateTo(if (model.bubble != null) 1f else 0f, spring(0.6f, 380f)) }
         }
         onSettled(model)
     }
 
+    // Posisi absolut: kiri tetap kiri walau bahasa HP kanan-ke-kiri.
     val alignment = when (model.layout.align) {
-        Align.START -> Alignment.TopStart
+        Align.START -> AbsoluteAlignment.TopLeft
         Align.CENTER -> Alignment.TopCenter
-        Align.END -> Alignment.TopEnd
+        Align.END -> AbsoluteAlignment.TopRight
     }
-    val density = LocalDensity.current
-    val pill = with(density) { (model.layout.thickness / 2f).toDp() }
-    val corner by animateDpAsState(
-        if (model.expanded) model.settings.corner.dp else pill,
-        spring(0.85f, 400f),
-        label = "corner",
-    )
-    val shape = RoundedCornerShape(corner)
+    val offsetX = (if (model.layout.align == Align.END) -model.layout.x else model.layout.x).toFloat()
     val accent = accentFor(model.item, model.settings)
 
     fun haptic() {
@@ -251,12 +283,12 @@ fun Island(models: StateFlow<UiModel?>, callbacks: IslandCallbacks, onSettled: (
                 }
                 .graphicsLayer {
                     this.alpha = alpha.value
-                    translationX = drag.value.x
-                    translationY = drag.value.y.coerceAtLeast(0f)
+                    translationX = offsetX + drag.value.x
+                    translationY = top.value + drag.value.y.coerceAtLeast(0f)
                     scaleX = press
                     scaleY = press
                 }
-                .islandSurface(model.settings, accent, shape)
+                .islandSkin(model.settings, accent) { corner.value }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onPress = {
@@ -297,11 +329,24 @@ fun Island(models: StateFlow<UiModel?>, callbacks: IslandCallbacks, onSettled: (
                     modifier = Modifier.fillMaxSize(),
                     label = "content",
                 ) { target ->
+                    // Isi mengabur selagi berganti, mirip morph island iOS.
+                    val soften = Build.VERSION.SDK_INT >= 31 && target.tier != Tier.C
+                    val blur by transition.animateFloat(transitionSpec = { tween(240) }, label = "blur") {
+                        if (it == EnterExitState.Visible) 0f else 1f
+                    }
                     val item = target.item
                     if (item != null) {
                         val size = with(density) { target.width.toDp() to target.height.toDp() }
                         // Isi diukur pada ukuran tujuan lalu disingkap oleh bentuk yang membesar.
-                        Box(Modifier.wrapContentSize(Alignment.TopCenter, unbounded = true).requiredSize(size.first, size.second)) {
+                        Box(
+                            Modifier
+                                .graphicsLayer {
+                                    val r = if (soften) blur * 9.dp.toPx() else 0f
+                                    renderEffect = if (r > 0.5f) BlurEffect(r, r, TileMode.Decal) else null
+                                }
+                                .wrapContentSize(Alignment.TopCenter, unbounded = true)
+                                .requiredSize(size.first, size.second),
+                        ) {
                             IslandBody(item, target.expanded, target.layout, target.settings, cb)
                         }
                     }
@@ -316,7 +361,8 @@ fun Island(models: StateFlow<UiModel?>, callbacks: IslandCallbacks, onSettled: (
                 Modifier
                     .size(side)
                     .graphicsLayer {
-                        translationX = width.value / 2f + model.layout.thickness * 0.75f
+                        translationX = offsetX + width.value / 2f + model.layout.thickness * 0.75f
+                        translationY = top.value
                         scaleX = bubble.value
                         scaleY = bubble.value
                         this.alpha = alpha.value * bubble.value.coerceIn(0f, 1f)

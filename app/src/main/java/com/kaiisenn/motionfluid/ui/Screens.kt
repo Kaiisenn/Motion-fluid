@@ -14,9 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +40,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -111,24 +111,25 @@ fun AppRoot(resumes: Int) {
         saveSettings(context, it)
     }
     val backdrop = rememberBackdrop()
+    var stagger by remember { mutableStateOf(true) }
+    LaunchedEffect(tab) { if (tab != 0) stagger = false }
 
     BackHandler(enabled = tab != 0 && !splash) { tab = 0 }
 
     Box(Modifier.fillMaxSize().background(Ink)) {
         Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
-            Aurora(Modifier.fillMaxSize())
+            Aurora(tab, Modifier.fillMaxSize())
             if (!splash) {
                 AnimatedContent(
                     targetState = tab,
                     transitionSpec = {
                         val side = if (targetState > initialState) 1 else -1
-                        (slideInHorizontally(spring(0.8f, 320f)) { side * it / 3 } + fadeIn(tween(220)) +
-                            scaleIn(spring(0.8f, 320f), initialScale = 0.94f)) togetherWith
-                            (slideOutHorizontally(tween(180)) { -side * it / 4 } + fadeOut(tween(140)))
+                        (slideInHorizontally(spring(1f, 420f)) { side * it / 10 } + fadeIn(tween(200, delayMillis = 60))) togetherWith
+                            fadeOut(tween(90))
                     },
                     label = "page",
                 ) { page ->
-                    Column(
+                    CompositionLocalProvider(LocalStagger provides stagger) { Column(
                         Modifier.fillMaxSize()
                             .windowInsetsPadding(WindowInsets.safeDrawing)
                             .verticalScroll(rememberScrollState())
@@ -141,7 +142,7 @@ fun AppRoot(resumes: Int) {
                             2 -> FeaturePage(settings, update)
                             else -> MorePage(resumes, settings, update)
                         }
-                    }
+                    } }
                 }
             }
         }

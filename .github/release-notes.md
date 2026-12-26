@@ -1,5 +1,10 @@
 **Versi alpha untuk dites, belum stabil.** Butuh Android 10 ke atas. Belum diuji di HP asli.
 
+Perbaikan kelancaran (belum diukur di HP):
+- Window island tidak lagi diubah ukurannya saat animasi
+- Morph island: sudut digambar tanpa hitung ulang layout, isi mengabur saat berganti (Android 12+)
+- Latar aplikasi hanya bergerak saat pindah tab; transisi halaman lebih tenang
+
 Baru di 0.2:
 - Animasi pembuka, tampilan liquid glass, tab bar kaca
 - Kartu musik (geser posisi lagu, lirik opsional), panggilan, pesan dengan balasan cepat

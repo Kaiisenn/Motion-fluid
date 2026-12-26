@@ -47,9 +47,9 @@ fun Splash(onDone: () -> Unit) {
     val exit = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        drop.animateTo(1f, spring(0.62f, 220f))
+        drop.animateTo(1f, spring(0.82f, 260f))
         launch { ripple.animateTo(1f, tween(900)) }
-        morph.animateTo(1f, spring(0.66f, 260f))
+        morph.animateTo(1f, spring(0.82f, 300f))
         words.animateTo(1f, tween(320))
         delay(450)
         exit.animateTo(1f, tween(360))
@@ -60,8 +60,8 @@ fun Splash(onDone: () -> Unit) {
         Modifier.fillMaxSize()
             .graphicsLayer {
                 alpha = 1f - exit.value
-                scaleX = 1f + exit.value * 0.18f
-                scaleY = 1f + exit.value * 0.18f
+                scaleX = 1f + exit.value * 0.06f
+                scaleY = 1f + exit.value * 0.06f
             }
             .background(Ink)
             .pointerInput(Unit) { detectTapGestures { done() } },

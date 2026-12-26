@@ -50,6 +50,7 @@ class UiModel(
     val visible: Boolean,
     private val compactW: Int,
     private val expandedH: Int,
+    private val screenH: Int,
 ) {
     val width get() = if (!visible) layout.thickness else if (expanded) layout.expandedW else compactW
     val height get() = if (!visible) layout.thickness else if (expanded) expandedH else layout.compactH
@@ -57,7 +58,10 @@ class UiModel(
     /** Window dibuat simetris agar island tetap di tengah saat ada gelembung kedua. */
     val windowWidth get() = if (bubble != null && visible && !expanded) width + 2 * (layout.thickness * 5 / 4) else width
 
-    fun hidden() = UiModel(item, null, layout, tier, settings, false, false, compactW, expandedH)
+    /** Posisi atas island di kanvas; kartu tinggi digeser naik agar tidak keluar layar. */
+    val top get() = max(0, min(layout.y, screenH - height))
+
+    fun hidden() = UiModel(item, null, layout, tier, settings, false, false, compactW, expandedH, screenH)
 }
 
 class IslandService : AccessibilityService(), IslandCallbacks {
@@ -74,8 +78,11 @@ class IslandService : AccessibilityService(), IslandCallbacks {
     lateinit var tools: IslandTools
         private set
     private var view: ComposeView? = null
+    private var touch: View? = null
     private var owner: OverlayOwner? = null
+    // Dua window: kanvas gambar yang ukurannya tetap (animasi tidak patah) dan area sentuh tak terlihat.
     private val params = WindowManager.LayoutParams()
+    private val touchParams = WindowManager.LayoutParams()
     private var openKey: String? = null
 
     private val handler = Handler(Looper.getMainLooper())
@@ -152,37 +159,59 @@ class IslandService : AccessibilityService(), IslandCallbacks {
         }
     }
 
-    private fun createWindow() {
-        params.apply {
-            type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            format = PixelFormat.TRANSLUCENT
-            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-            width = 1
-            height = 1
-            if (Build.VERSION.SDK_INT >= 30) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                fitInsetsTypes = 0 // jangan digeser ke bawah status bar
-            } else {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
+    private fun WindowManager.LayoutParams.asIsland(extraFlags: Int) = apply {
+        type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        format = PixelFormat.TRANSLUCENT
+        flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+            extraFlags
+        gravity = Gravity.TOP or Gravity.LEFT
+        width = 1
+        height = 1
+        if (Build.VERSION.SDK_INT >= 30) {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0 // jangan digeser ke bawah status bar
+        } else {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+    }
+
+    private fun createWindow() {
+        params.asIsland(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        touchParams.asIsland(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
         val overlayOwner = OverlayOwner().also { owner = it }
-        view = ComposeView(this).apply {
+        val canvas = ComposeView(this).apply {
             setViewTreeLifecycleOwner(overlayOwner)
             setViewTreeSavedStateRegistryOwner(overlayOwner)
             visibility = View.GONE
             setContent { Island(models = ui, callbacks = this@IslandService, onSettled = ::settle) }
-            setOnTouchListener { _, event ->
-                if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) expanded.value = false
-                false
-            }
         }
-        windows.addView(view, params)
+        val catcher = View(this).apply {
+            visibility = View.GONE
+            setOnTouchListener { _, event -> forward(event) }
+        }
+        view = canvas
+        touch = catcher
+        windows.addView(canvas, params)
+        windows.addView(catcher, touchParams)
+    }
+
+    /** Teruskan sentuhan ke kanvas dengan koordinat layar yang sama. */
+    private fun forward(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            expanded.value = false
+            return false
+        }
+        val canvas = view ?: return false
+        val origin = IntArray(2).also { canvas.getLocationOnScreen(it) }
+        val copy = MotionEvent.obtain(event)
+        copy.setLocation(event.rawX - origin[0], event.rawY - origin[1])
+        canvas.dispatchTouchEvent(copy)
+        copy.recycle()
+        return true
     }
 
     private suspend fun render(items: List<IslandItem>, open: Boolean) {
@@ -241,26 +270,39 @@ class IslandService : AccessibilityService(), IslandCallbacks {
             delay(160)
         }
 
-        val model = UiModel(item, bubble, layout, profile.tier, settings, isOpen, visible, compactW, expandedH)
-        params.gravity = Gravity.TOP or when (layout.align) {
-            Align.START -> Gravity.LEFT
-            Align.CENTER -> Gravity.CENTER_HORIZONTAL
-            Align.END -> Gravity.RIGHT
+        val model = UiModel(item, bubble, layout, profile.tier, settings, isOpen, visible, compactW, expandedH, profile.screenH)
+        // Kanvas cukup tinggi untuk kartu terbesar, jadi tidak pernah diubah selama animasi.
+        val canvasH = min(profile.screenH, layout.y + layout.thickness + max(layout.compactH, dp(230)) + dp(24))
+        if (params.width != profile.screenW || params.height != canvasH || params.preferredDisplayModeId != profile.fastModeId) {
+            params.width = profile.screenW
+            params.height = canvasH
+            params.preferredDisplayModeId = profile.fastModeId
+            view?.let { windows.updateViewLayout(it, params) }
         }
-        params.x = layout.x
-        params.y = min(layout.y, max(0, profile.screenH - model.height))
-        params.preferredDisplayModeId = profile.fastModeId
-        if (visible || view?.visibility == View.VISIBLE) {
-            // Window dibesarkan sekali ke gabungan ukuran lama dan baru sebelum animasi.
-            resize(
-                maxOf(if (moved) 0 else params.width, model.windowWidth),
-                maxOf(if (moved) 0 else params.height, model.height),
-            )
-            view?.visibility = View.VISIBLE
-        }
+        if (visible) view?.visibility = View.VISIBLE
+        placeTouch(model)
         ui.value = model
         delay(2_000) // pengaman bila animasi tidak pernah selesai
         settle(model)
+    }
+
+    private fun placeTouch(model: UiModel) {
+        val target = touch ?: return
+        if (!model.visible) {
+            target.visibility = View.GONE
+            return
+        }
+        val layout = model.layout
+        touchParams.width = model.windowWidth
+        touchParams.height = model.height
+        touchParams.x = when (layout.align) {
+            Align.START -> layout.x
+            Align.CENTER -> (profile.screenW - model.windowWidth) / 2 + layout.x
+            Align.END -> profile.screenW - layout.x - model.windowWidth
+        }
+        touchParams.y = model.top
+        windows.updateViewLayout(target, touchParams)
+        target.visibility = View.VISIBLE
     }
 
     /** Isi pribadi disembunyikan di layar kunci. */
@@ -272,15 +314,7 @@ class IslandService : AccessibilityService(), IslandCallbacks {
         }
 
     private fun settle(model: UiModel) {
-        if (model !== ui.value) return
-        if (model.visible) resize(model.windowWidth, model.height) else view?.visibility = View.GONE
-    }
-
-    private fun resize(width: Int, height: Int) {
-        val target = view ?: return
-        params.width = width
-        params.height = height
-        windows.updateViewLayout(target, params)
+        if (model === ui.value && !model.visible) view?.visibility = View.GONE
     }
 
     override fun onTap() {
@@ -380,6 +414,8 @@ class IslandService : AccessibilityService(), IslandCallbacks {
         prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         runCatching { unregisterReceiver(screenReceiver) }
         runCatching { windows.removeView(current) }
+        touch?.let { runCatching { windows.removeView(it) } }
+        touch = null
         owner?.destroy()
     }
 
