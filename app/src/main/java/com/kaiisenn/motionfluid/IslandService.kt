@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -28,6 +29,7 @@ import com.kaiisenn.motionfluid.ui.Island
 import com.kaiisenn.motionfluid.ui.IslandCallbacks
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -51,8 +53,9 @@ class UiModel(
     private val compactW: Int,
     private val expandedH: Int,
     private val screenH: Int,
+    private val expandedW: Int,
 ) {
-    val width get() = if (!visible) layout.thickness else if (expanded) layout.expandedW else compactW
+    val width get() = if (!visible) layout.thickness else if (expanded) expandedW else compactW
     val height get() = if (!visible) layout.thickness else if (expanded) expandedH else layout.compactH
 
     /** Window dibuat simetris agar island tetap di tengah saat ada gelembung kedua. */
@@ -61,7 +64,7 @@ class UiModel(
     /** Posisi atas island di kanvas; kartu tinggi digeser naik agar tidak keluar layar. */
     val top get() = max(0, min(layout.y, screenH - height))
 
-    fun hidden() = UiModel(item, null, layout, tier, settings, false, false, compactW, expandedH, screenH)
+    fun hidden() = UiModel(item, null, layout, tier, settings, false, false, compactW, expandedH, screenH, expandedW)
 }
 
 class IslandService : AccessibilityService(), IslandCallbacks {
@@ -84,6 +87,8 @@ class IslandService : AccessibilityService(), IslandCallbacks {
     private val params = WindowManager.LayoutParams()
     private val touchParams = WindowManager.LayoutParams()
     private var openKey: String? = null
+    private val autoOpened = HashSet<String>()
+    private var demo: Job? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val rescan = Runnable {
@@ -140,7 +145,8 @@ class IslandService : AccessibilityService(), IslandCallbacks {
             combine(IslandStore.items, expanded, refresh) { items, open, _ -> items to open }
                 .collectLatest { (items, open) ->
                     val peek = (loadSettings(this@IslandService).peekSeconds * 1000).toLong()
-                    val held = if (open) items.firstOrNull()?.key else null
+                    // Kartu yang terbuka sendiri tetap boleh kedaluwarsa.
+                    val held = if (open) items.firstOrNull()?.takeIf { !it.autoExpand }?.key else null
                     val next = items.filter { it.key != held }
                         .mapNotNull { item -> deadline(item.stamp, item.ttlMs, item.ongoing, peek)?.let { item.key to it } }
                         .minByOrNull { it.second } ?: return@collectLatest
@@ -153,7 +159,9 @@ class IslandService : AccessibilityService(), IslandCallbacks {
             combine(expanded, touches) { open, _ -> open }.collectLatest { open ->
                 if (open) {
                     delay((loadSettings(this@IslandService).collapseSeconds * 1000).toLong())
-                    expanded.value = false
+                    // Panggilan yang masih berdering jangan ditutup.
+                    val ringing = IslandStore.items.value.firstOrNull()?.let { it.kind == Kind.CALL && it.autoExpand } == true
+                    if (!ringing) expanded.value = false
                 }
             }
         }
@@ -225,9 +233,24 @@ class IslandService : AccessibilityService(), IslandCallbacks {
         val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
         val landscape = profile.screenW > profile.screenH
 
-        val top = items.firstOrNull()
+        autoOpened.retainAll(items.map { it.key }.toSet())
+        val head = items.firstOrNull()
+        if (head != null && screenOn) {
+            if (head.autoExpand && !open && autoOpened.add(head.key)) {
+                expanded.value = true // render berikutnya menampilkan kartunya
+                return
+            }
+            if (head.autoExpand) autoOpened.add(head.key)
+            // Panggilan sudah dijawab: kartu yang tadi terbuka sendiri kembali ringkas.
+            if (!head.autoExpand && autoOpened.remove(head.key) && open) {
+                expanded.value = false
+                return
+            }
+        }
+
+        val top = head
             ?: if (settings.showIdle) IslandItem("idle", "Motion Fluid", "", 0, ongoing = true, kind = Kind.IDLE, stamp = 0) else null
-        if (open && openKey != null && top?.key != openKey && top?.kind != Kind.CALL) {
+        if (open && openKey != null && top?.key != openKey && top?.kind != Kind.CALL && top?.autoExpand != true) {
             openKey = null
             expanded.value = false // render berikutnya menampilkan versi ringkas
             return
@@ -241,10 +264,14 @@ class IslandService : AccessibilityService(), IslandCallbacks {
         val previous = ui.value
         val item = shown ?: previous?.item
 
+        val scene = item?.scene ?: Scene.PLAIN
+        val wide = min(max(layout.gap + dp(150), dp(188)), layout.expandedW)
         val compactW = when {
             layout.vertical || layout.align != Align.CENTER -> layout.compactW
             item?.kind == Kind.IDLE -> min(max(layout.gap + dp(36), dp(96)), layout.expandedW)
-            item?.kind == Kind.CHARGING || item?.kind == Kind.SYSTEM -> min(max(layout.gap + dp(150), dp(188)), layout.expandedW)
+            scene == Scene.SCREEN_RECORD || scene == Scene.PRIVACY || scene == Scene.UNLOCK -> layout.compactW
+            scene == Scene.SILENT || scene == Scene.RING || scene == Scene.LOW_BATTERY || scene == Scene.ACCESSORY -> wide
+            scene == Scene.VOICE || item?.kind == Kind.CALL || item?.kind == Kind.CHARGING || item?.kind == Kind.SYSTEM -> wide
             else -> layout.compactW
         }
         val contentDp = expandedContentDp(
@@ -252,8 +279,15 @@ class IslandService : AccessibilityService(), IslandCallbacks {
             hasActions = item?.actions?.isNotEmpty() == true,
             lyrics = settings.lyrics,
             pinned = settings.pinned.isNotEmpty(),
+            scene = scene,
         )
         val expandedH = (if (layout.vertical) dp(12) else layout.thickness) + dp(contentDp)
+        // Buka kunci dan pembayaran memakai bentuk kotak dan lonjong, bukan kartu lebar.
+        val expandedW = when (scene) {
+            Scene.UNLOCK -> min(dp(112), layout.expandedW)
+            Scene.CARD -> min(dp(200), layout.expandedW)
+            else -> layout.expandedW
+        }
 
         val bubble = if (settings.bubble && !isOpen && !locked && !layout.vertical && layout.align == Align.CENTER) {
             items.drop(1).firstOrNull { it.ongoing }
@@ -270,7 +304,7 @@ class IslandService : AccessibilityService(), IslandCallbacks {
             delay(160)
         }
 
-        val model = UiModel(item, bubble, layout, profile.tier, settings, isOpen, visible, compactW, expandedH, profile.screenH)
+        val model = UiModel(item, bubble, layout, profile.tier, settings, isOpen, visible, compactW, expandedH, profile.screenH, expandedW)
         // Kanvas cukup tinggi untuk kartu terbesar, jadi tidak pernah diubah selama animasi.
         val canvasH = min(profile.screenH, layout.y + layout.thickness + max(layout.compactH, dp(230)) + dp(24))
         if (params.width != profile.screenW || params.height != canvasH || params.preferredDisplayModeId != profile.fastModeId) {
@@ -350,6 +384,27 @@ class IslandService : AccessibilityService(), IslandCallbacks {
         val item = ui.value?.item ?: return
         expanded.value = false
         if (item.kind != Kind.IDLE) IslandStore.dismiss(item)
+    }
+
+    override fun openOutput(packageName: String) {
+        expanded.value = false
+        val panel = Intent("com.android.settings.panel.action.MEDIA_OUTPUT")
+            .putExtra("com.android.settings.panel.extra.PACKAGE_NAME", packageName)
+        // Tidak semua HP punya panel keluaran suara; cadangannya setelan Bluetooth.
+        runCatching { startActivity(panel.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+    }
+
+    fun startDemo() {
+        demo?.cancel()
+        demo = scope.launch { playDemo { open -> expanded.value = open } }
+    }
+
+    fun stopDemo() {
+        demo?.cancel()
+        demo = null
     }
 
     override fun touched() {

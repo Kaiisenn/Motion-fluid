@@ -87,4 +87,28 @@ class CoreTest {
         assertEquals(null, vividColor(intArrayOf(0xFF808080.toInt(), 0xFF000000.toInt())))
         assertEquals(0xFFFF0000.toInt(), vividColor(intArrayOf(0xFF808080.toInt(), 0xFF800000.toInt())))
     }
+
+    @Test fun recorderDetection() {
+        assertEquals(Scene.SCREEN_RECORD, recordingScene("com.transsion.screenrecord", "Merekam", ""))
+        assertEquals(Scene.SCREEN_RECORD, recordingScene("com.android.systemui", "Perekaman layar", ""))
+        assertEquals(Scene.VOICE, recordingScene("com.transsion.soundrecorder", "Merekam", "00:03"))
+        assertEquals(null, recordingScene("com.whatsapp", "Teman", "halo"))
+    }
+
+    @Test fun navigationText() {
+        assertEquals(-1, navTurn("Belok kiri ke Jl. Mawar"))
+        assertEquals(1, navTurn("Turn right onto Page St"))
+        assertEquals(0, navTurn("Terus ke Jl. Kirana"))
+        assertEquals("200 m", navDistance("200 m · Jl. Mawar"))
+        assertEquals("1,2 km", navDistance("dalam 1,2 km"))
+        assertEquals(null, navDistance("5 menit lagi"))
+    }
+
+    @Test fun callAndPaymentText() {
+        assertTrue(isAnswerLabel("Jawab"))
+        assertTrue(isEndLabel("Decline"))
+        assertTrue(!isAnswerLabel("Tolak"))
+        assertTrue(isPaymentDone("id.dana", "DANA", "Pembayaran Rp10.000 berhasil"))
+        assertTrue(!isPaymentDone("com.whatsapp", "Teman", "pembayaran berhasil"))
+    }
 }

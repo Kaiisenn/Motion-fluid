@@ -9,6 +9,7 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -36,12 +37,15 @@ class SystemEvents(private val context: Context, private val tools: IslandTools)
         accent: Int,
         kind: Kind = Kind.SYSTEM,
         level: Int? = null,
+        scene: Scene = Scene.PLAIN,
+        openFor: Long? = null,
     ) {
         if (!loadSettings(context).on(event)) return
         IslandStore.post(
             IslandItem(
                 "event-${event.name}", title, text, Priority.OTHER, ongoing = false, kind = kind,
-                glyph = glyph, accent = accent, level = level,
+                glyph = glyph, accent = accent, level = level, scene = scene,
+                autoExpand = openFor != null, ttlMs = openFor,
             ),
         )
     }
@@ -58,14 +62,14 @@ class SystemEvents(private val context: Context, private val tools: IslandTools)
                 Intent.ACTION_POWER_DISCONNECTED ->
                     show(Event.CHARGING, "Daya dilepas", "${battery()}%", Glyph.BATTERY, GREEN, Kind.CHARGING, battery())
                 Intent.ACTION_BATTERY_LOW ->
-                    show(Event.LOW_BATTERY, "Baterai lemah", "${battery()}%", Glyph.BATTERY, RED, Kind.CHARGING, battery())
+                    show(Event.LOW_BATTERY, "Baterai lemah", "${battery()}%", Glyph.BATTERY, RED, level = battery(), scene = Scene.LOW_BATTERY)
                 Intent.ACTION_USER_PRESENT ->
-                    show(Event.UNLOCK, "Terbuka", "Selamat datang", Glyph.UNLOCK, BLUE)
+                    show(Event.UNLOCK, "Terbuka", "Selamat datang", Glyph.UNLOCK, GREEN, scene = Scene.UNLOCK, openFor = 2_200)
                 AudioManager.RINGER_MODE_CHANGED_ACTION -> if (!sticky) {
                     when (audio.ringerMode) {
-                        AudioManager.RINGER_MODE_SILENT -> show(Event.RINGER, "Senyap", "Dering dimatikan", Glyph.BELL_OFF, RED)
+                        AudioManager.RINGER_MODE_SILENT -> show(Event.RINGER, "Senyap", "Dering dimatikan", Glyph.BELL_OFF, RED, scene = Scene.SILENT)
                         AudioManager.RINGER_MODE_VIBRATE -> show(Event.RINGER, "Getar", "Mode getar", Glyph.VIBRATE, PURPLE)
-                        else -> show(Event.RINGER, "Dering", "Suara aktif", Glyph.BELL, BLUE)
+                        else -> show(Event.RINGER, "Dering", "Suara aktif", Glyph.BELL, BLUE, scene = Scene.RING)
                     }
                 }
                 Intent.ACTION_AIRPLANE_MODE_CHANGED -> {
@@ -75,7 +79,7 @@ class SystemEvents(private val context: Context, private val tools: IslandTools)
                 NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
                     val filter = c.getSystemService(NotificationManager::class.java).currentInterruptionFilter
                     val on = filter != NotificationManager.INTERRUPTION_FILTER_ALL
-                    show(Event.DND, "Jangan ganggu", if (on) "Aktif" else "Mati", Glyph.MOON, PURPLE)
+                    show(Event.DND, "Jangan ganggu", if (on) "Aktif" else "Mati", Glyph.MOON, PURPLE, scene = Scene.DND)
                 }
             }
         }
@@ -84,7 +88,10 @@ class SystemEvents(private val context: Context, private val tools: IslandTools)
     private val audioCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
             added.filter { it.isSink && it.type in HEADSETS && knownAudio.add(it.id) }.firstOrNull()?.let {
-                show(Event.HEADPHONES, it.productName?.toString().orEmpty().ifBlank { "Headset" }, "Tersambung", Glyph.HEADPHONES, BLUE)
+                show(
+                    Event.HEADPHONES, it.productName?.toString().orEmpty().ifBlank { "Headset" }, "Tersambung",
+                    Glyph.EARBUDS, GREEN, scene = Scene.ACCESSORY, openFor = 3_000,
+                )
             }
         }
 
@@ -130,6 +137,44 @@ class SystemEvents(private val context: Context, private val tools: IslandTools)
         }
     }
 
+    private val busyCameras = HashSet<String>()
+    private var micBusy = false
+
+    /** Titik indikator selagi kamera atau mikrofon dipakai aplikasi mana pun. */
+    private fun privacy() {
+        val camera = busyCameras.isNotEmpty()
+        if ((!camera && !micBusy) || !loadSettings(context).on(Event.PRIVACY)) {
+            IslandStore.remove(PRIVACY)
+            return
+        }
+        IslandStore.post(
+            IslandItem(
+                PRIVACY, if (camera) "Kamera" else "Mikrofon", "Sedang dipakai", Priority.OTHER, ongoing = true,
+                scene = Scene.PRIVACY, glyph = if (camera) Glyph.CAMERA else Glyph.MIC, accent = if (camera) GREEN else ORANGE,
+            ),
+        )
+    }
+
+    private val cameraUse = object : CameraManager.AvailabilityCallback() {
+        override fun onCameraUnavailable(cameraId: String) {
+            if (busyCameras.add(cameraId)) privacy()
+        }
+
+        override fun onCameraAvailable(cameraId: String) {
+            if (busyCameras.remove(cameraId)) privacy()
+        }
+    }
+
+    private val micUse = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
+            val busy = configs.isNotEmpty()
+            if (busy != micBusy) {
+                micBusy = busy
+                privacy()
+            }
+        }
+    }
+
     fun start() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED)
@@ -145,6 +190,8 @@ class SystemEvents(private val context: Context, private val tools: IslandTools)
         audio.registerAudioDeviceCallback(audioCallback, handler)
         runCatching { connectivity.registerDefaultNetworkCallback(network, handler) }
         runCatching { cameras.registerTorchCallback(torch, handler) }
+        runCatching { cameras.registerAvailabilityCallback(cameraUse, handler) }
+        runCatching { audio.registerAudioRecordingCallback(micUse, handler) }
     }
 
     fun stop() {
@@ -152,11 +199,15 @@ class SystemEvents(private val context: Context, private val tools: IslandTools)
         runCatching { audio.unregisterAudioDeviceCallback(audioCallback) }
         runCatching { connectivity.unregisterNetworkCallback(network) }
         runCatching { cameras.unregisterTorchCallback(torch) }
+        runCatching { cameras.unregisterAvailabilityCallback(cameraUse) }
+        runCatching { audio.unregisterAudioRecordingCallback(micUse) }
         IslandStore.remove(TORCH)
+        IslandStore.remove(PRIVACY)
     }
 
     private companion object {
         const val TORCH = "event-torch-on"
+        const val PRIVACY = "event-privacy-use"
         val HEADSETS = setOf(
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
             AudioDeviceInfo.TYPE_WIRED_HEADSET,

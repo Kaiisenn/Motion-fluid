@@ -38,7 +38,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="0.2.0-alpha.${GITHUB_RUN_NUMBER}"
+          version="0.3.0-alpha.${GITHUB_RUN_NUMBER}"
           cp app/build/outputs/apk/release/app-release.apk "MotionFluid-$version.apk"
           gh release create "v$version" "MotionFluid-$version.apk" \
             --prerelease \

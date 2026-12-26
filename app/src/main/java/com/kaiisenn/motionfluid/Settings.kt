@@ -37,6 +37,7 @@ enum class Event(val label: String) {
     NETWORK("Wi-Fi dan data"),
     TORCH("Senter"),
     UNLOCK("Buka kunci"),
+    PRIVACY("Indikator kamera dan mik"),
 }
 
 /** 0 = ikut warna sampul lagu / bawaan. */
@@ -60,7 +61,7 @@ data class AppSettings(
     val quickReply: Boolean = true,
     val peekSeconds: Float = 4f,
     val collapseSeconds: Float = 8f,
-    val disabledEvents: Set<String> = setOf(Event.UNLOCK.name),
+    val disabledEvents: Set<String> = emptySet(),
     val blocked: Set<String> = emptySet(),
     val pinned: Set<String> = emptySet(),
 ) {

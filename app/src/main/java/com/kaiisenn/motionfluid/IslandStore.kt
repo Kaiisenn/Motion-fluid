@@ -36,9 +36,14 @@ data class IslandItem(
     val glyph: Glyph? = null,
     val ttlMs: Long? = null,
     val stamp: Long = SystemClock.elapsedRealtime(),
+    val scene: Scene = Scene.PLAIN,
+    /** Terbuka sendiri saat pertama muncul (panggilan masuk, buka kunci, dan sejenisnya). */
+    val autoExpand: Boolean = false,
+    /** Durasi penuh timer, untuk cincin sisa waktu. */
+    val totalMs: Long? = null,
 )
 
-enum class Glyph { BOLT, BATTERY, HEADPHONES, BELL, BELL_OFF, VIBRATE, PLANE, MOON, WIFI, TORCH, UNLOCK, TIMER, STOPWATCH, PHONE, NAV, DOWNLOAD, MUSIC, HOME, PALETTE, SPARK, MORE, PLAY, PAUSE, PREV, NEXT, CLOSE }
+enum class Glyph { BOLT, BATTERY, HEADPHONES, BELL, BELL_OFF, VIBRATE, PLANE, MOON, WIFI, TORCH, UNLOCK, TIMER, STOPWATCH, PHONE, NAV, DOWNLOAD, MUSIC, HOME, PALETTE, SPARK, MORE, PLAY, PAUSE, PREV, NEXT, CLOSE, SPEAKER, CAMERA, MIC, CHECK, EARBUDS, TURN_LEFT, TURN_RIGHT, STRAIGHT }
 
 object IslandStore {
     private val state = MutableStateFlow<List<IslandItem>>(emptyList())

@@ -208,6 +208,10 @@ private fun HomePage(resumes: Int, settings: AppSettings) {
         GlassCard("Coba di island asli") {
             val ready = island
             if (!ready) Note("Aktifkan izin Island dulu.")
+            GlassButton("▶ Putar semua animasi", Modifier.fillMaxWidth(), primary = true, enabled = ready) {
+                IslandService.instance?.startDemo()
+            }
+            GlassButton("Hentikan", Modifier.fillMaxWidth(), enabled = ready) { IslandService.instance?.stopDemo() }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassButton("Pesan", Modifier.weight(1f), enabled = ready) {
                     demo(

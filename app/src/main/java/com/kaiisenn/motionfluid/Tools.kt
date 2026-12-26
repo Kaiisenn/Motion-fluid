@@ -21,7 +21,14 @@ class IslandTools(private val context: Context) {
     private var watchStart = 0L
     private val finish = Runnable { finishTimer() }
 
+    private var totalMs = 0L
+
     fun startTimer(durationMs: Long) {
+        totalMs = durationMs
+        resumeTimer(durationMs)
+    }
+
+    private fun resumeTimer(durationMs: Long) {
         timerEnd = SystemClock.elapsedRealtime() + durationMs
         handler.removeCallbacks(finish)
         handler.postDelayed(finish, durationMs)
@@ -30,7 +37,7 @@ class IslandTools(private val context: Context) {
         IslandStore.post(
             IslandItem(
                 TIMER, "Timer", "", Priority.TIMER, ongoing = true, kind = Kind.TIMER,
-                glyph = Glyph.TIMER, accent = ORANGE, chronoBase = timerEnd, chronoDown = true,
+                glyph = Glyph.TIMER, accent = ORANGE, chronoBase = timerEnd, chronoDown = true, totalMs = totalMs,
                 actions = listOf(
                     IslandAction("Jeda") { pauseTimer() },
                     IslandAction("Batal") { cancelTimer() },
@@ -45,9 +52,9 @@ class IslandTools(private val context: Context) {
         IslandStore.post(
             IslandItem(
                 TIMER, "Timer", "Dijeda", Priority.TIMER, ongoing = true, kind = Kind.TIMER,
-                glyph = Glyph.TIMER, accent = ORANGE, frozenMs = left,
+                glyph = Glyph.TIMER, accent = ORANGE, frozenMs = left, totalMs = totalMs,
                 actions = listOf(
-                    IslandAction("Lanjut") { startTimer(left) },
+                    IslandAction("Lanjut") { resumeTimer(left) },
                     IslandAction("Batal") { cancelTimer() },
                 ),
             ),

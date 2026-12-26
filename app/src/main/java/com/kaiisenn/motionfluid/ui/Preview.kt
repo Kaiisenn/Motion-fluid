@@ -42,6 +42,7 @@ private object NoCallbacks : IslandCallbacks {
     override fun startStopwatch() = Unit
     override fun torchOn() = Unit
     override fun launchApp(packageName: String) = Unit
+    override fun openOutput(packageName: String) = Unit
 }
 
 val previewScenes = listOf("Musik", "Telepon", "Daya")

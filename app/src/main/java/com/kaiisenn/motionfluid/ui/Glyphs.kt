@@ -134,5 +134,35 @@ private fun DrawScope.drawGlyph(glyph: Glyph, color: Color) {
         Glyph.CLOSE -> {
             seg(6f, 6f, 18f, 18f); seg(18f, 6f, 6f, 18f)
         }
+        Glyph.SPEAKER -> {
+            drawPath(path(3f, 9f, 7f, 9f, 12f, 5f, 12f, 19f, 7f, 15f, 3f, 15f), color)
+            arc(9f, 7f, 10f, -55f, 110f)
+            arc(7f, 3f, 18f, -52f, 104f)
+        }
+        Glyph.CAMERA -> {
+            box(2f, 6f, 13f, 12f, 3f, fill = true)
+            drawPath(path(16f, 10f, 22f, 6.5f, 22f, 17.5f, 16f, 14f), color)
+        }
+        Glyph.MIC -> {
+            box(9f, 2f, 6f, 12f, 3f, fill = true)
+            arc(5f, 4f, 14f, 0f, 180f)
+            seg(12f, 18f, 12f, 22f)
+        }
+        Glyph.CHECK -> {
+            seg(4f, 13f, 9f, 18f); seg(9f, 18f, 20f, 6f)
+        }
+        Glyph.EARBUDS -> {
+            box(3f, 4f, 7f, 8f, 3.5f, fill = true); box(6.5f, 8f, 3.5f, 12f, 1.75f, fill = true)
+            box(14f, 4f, 7f, 8f, 3.5f, fill = true); box(14f, 8f, 3.5f, 12f, 1.75f, fill = true)
+        }
+        Glyph.TURN_LEFT -> {
+            seg(17f, 21f, 17f, 11f); seg(17f, 11f, 14f, 8f); seg(14f, 8f, 6f, 8f); seg(6f, 8f, 10f, 4f); seg(6f, 8f, 10f, 12f)
+        }
+        Glyph.TURN_RIGHT -> {
+            seg(7f, 21f, 7f, 11f); seg(7f, 11f, 10f, 8f); seg(10f, 8f, 18f, 8f); seg(18f, 8f, 14f, 4f); seg(18f, 8f, 14f, 12f)
+        }
+        Glyph.STRAIGHT -> {
+            seg(12f, 21f, 12f, 4f); seg(12f, 4f, 7f, 9f); seg(12f, 4f, 17f, 9f)
+        }
     }
 }

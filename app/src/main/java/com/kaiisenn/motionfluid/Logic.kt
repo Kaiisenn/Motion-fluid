@@ -48,14 +48,66 @@ fun deadline(stampMs: Long, ttlMs: Long?, ongoing: Boolean, peekMs: Long): Long?
     else -> null
 }
 
+/** Tampilan khusus di atas [Kind]. */
+enum class Scene { PLAIN, VOICE, SCREEN_RECORD, SILENT, RING, DND, LOW_BATTERY, ACCESSORY, UNLOCK, CARD, PRIVACY }
+
 /** Tinggi isi kartu terbuka dalam dp, di luar tinggi pil. */
-fun expandedContentDp(kind: Kind, hasActions: Boolean, lyrics: Boolean, pinned: Boolean): Int = when (kind) {
-    Kind.MEDIA -> if (lyrics) 178 else 152
-    Kind.CALL, Kind.NOTIFICATION, Kind.NAVIGATION -> if (hasActions) 112 else 72
-    Kind.TIMER, Kind.STOPWATCH, Kind.TORCH -> 112
-    Kind.PROGRESS -> if (hasActions) 120 else 88
-    Kind.CHARGING, Kind.SYSTEM -> 72
-    Kind.IDLE -> if (pinned) 180 else 128
+fun expandedContentDp(kind: Kind, hasActions: Boolean, lyrics: Boolean, pinned: Boolean, scene: Scene = Scene.PLAIN): Int = when (scene) {
+    Scene.UNLOCK -> 76
+    Scene.CARD -> 100
+    Scene.VOICE, Scene.SCREEN_RECORD, Scene.ACCESSORY, Scene.DND -> 60
+    else -> when (kind) {
+        Kind.MEDIA -> if (lyrics) 178 else 152
+        Kind.CALL -> if (hasActions) 60 else 72
+        Kind.NOTIFICATION, Kind.NAVIGATION -> if (hasActions) 112 else 72
+        Kind.TIMER, Kind.STOPWATCH -> 60
+        Kind.TORCH -> 112
+        Kind.PROGRESS -> if (hasActions) 120 else 88
+        Kind.CHARGING, Kind.SYSTEM -> 72
+        Kind.IDLE -> if (pinned) 180 else 128
+    }
+}
+
+/** Notifikasi perekam dikenali dari paket atau teksnya. */
+fun recordingScene(packageName: String, title: String, text: String): Scene? {
+    val pkg = packageName.lowercase()
+    val words = "$title $text".lowercase()
+    val screenWords = listOf("rekam layar", "merekam layar", "perekaman layar", "screen record", "recording screen")
+    if (listOf("screenrecord", "screen_record").any { it in pkg } || screenWords.any { it in words }) return Scene.SCREEN_RECORD
+    val voiceWords = listOf("rekaman suara", "merekam suara", "voice record", "recording audio")
+    val voicePackages = listOf("soundrecorder", "voicerecorder", "audiorecorder", "voicenote")
+    if (voicePackages.any { it in pkg } || voiceWords.any { it in words }) return Scene.VOICE
+    return null
+}
+
+/** -1 belok kiri, 1 belok kanan, 0 lurus. */
+fun navTurn(words: String): Int {
+    val lower = words.lowercase()
+    return when {
+        Regex("\\b(kiri|left)\\b").containsMatchIn(lower) -> -1
+        Regex("\\b(kanan|right)\\b").containsMatchIn(lower) -> 1
+        else -> 0
+    }
+}
+
+/** Jarak seperti "200 m" atau "1,2 km" dari teks navigasi. */
+fun navDistance(words: String): String? =
+    Regex("(?<![\\w.,])\\d+(?:[.,]\\d+)?\\s?(?:km|m|mi|ft)(?![\\w])", RegexOption.IGNORE_CASE).find(words)?.value
+
+fun isAnswerLabel(label: String) = Regex("\\b(jawab|answer|angkat|terima|accept)\\b", RegexOption.IGNORE_CASE).containsMatchIn(label)
+
+fun isEndLabel(label: String) =
+    Regex("\\b(tolak|akhiri|tutup|decline|reject|hang ?up|end|stop|berhenti|hentikan|selesai|batal|cancel)\\b", RegexOption.IGNORE_CASE)
+        .containsMatchIn(label)
+
+private val walletPackages = listOf("id.dana", "ovo.id", "com.gojek.gopay", "com.gojek.app", "com.shopee.id", "com.telkom.mwallet")
+
+/** Pembayaran sukses dari aplikasi dompet digital. */
+fun isPaymentDone(packageName: String, title: String, text: String): Boolean {
+    if (packageName !in walletPackages) return false
+    val words = "$title $text".lowercase()
+    return Regex("(pembayaran|bayar|transaksi|transfer|payment).*(berhasil|sukses|successful)|(berhasil|sukses) (bayar|membayar|transfer)")
+        .containsMatchIn(words)
 }
 
 /** Warna paling hidup dari sampel piksel ARGB, untuk aksen dari sampul lagu. */

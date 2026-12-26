@@ -1,5 +1,11 @@
 **Versi alpha untuk dites, belum stabil.** Butuh Android 10 ke atas. Belum diuji di HP asli.
 
+Baru di 0.3 (belum diuji di HP asli):
+- Tombol "Putar semua animasi" di Beranda untuk melihat setiap adegan
+- Gelembung cair, transisi lewat pil, isi mengabur, angka menggulung
+- Banner panggilan masuk, perekam suara dan layar, navigasi, timer, senyap/dering, jangan ganggu, headset
+- Indikator kamera dan mikrofon, animasi buka kunci, kartu pembayaran
+
 Perbaikan kelancaran (belum diukur di HP):
 - Window island tidak lagi diubah ukurannya saat animasi
 - Morph island: sudut digambar tanpa hitung ulang layout, isi mengabur saat berganti (Android 12+)

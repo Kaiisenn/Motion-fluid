@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.LruCache
+import kotlin.math.max
 
 /** Mengirim PendingIntent milik aplikasi lain; aman dipanggil walau sudah kedaluwarsa. */
 fun sendPending(context: Context, intent: PendingIntent, fill: Intent? = null) {
@@ -44,6 +45,10 @@ class NotificationService : NotificationListenerService() {
 
     /** Kunci yang sudah pernah tampil, supaya notifikasi "alert sekali" tidak muncul berulang. */
     private val seen = LinkedHashSet<String>()
+
+    /** Awal perekaman dan durasi penuh timer yang tidak disebutkan notifikasinya. */
+    private val started = HashMap<String, Long>()
+    private val totals = HashMap<String, Long>()
 
     override fun onListenerConnected() {
         instance = this
@@ -73,6 +78,8 @@ class NotificationService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         seen.remove(sbn.key)
+        started.remove(sbn.key)
+        totals.remove(sbn.key)
         IslandStore.remove(sbn.key)
     }
 
@@ -103,13 +110,16 @@ class NotificationService : NotificationListenerService() {
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
             ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
-        if (title.isBlank() && text.isBlank()) return null
+        val recording = if (sbn.isOngoing) recordingScene(sbn.packageName, title, text) else null
+        if (title.isBlank() && text.isBlank() && recording == null) return null
+        val paid = isPaymentDone(sbn.packageName, title, text)
 
         val playing = controller?.playbackState?.state == PlaybackState.STATE_PLAYING
         val max = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
         val progress = if (max > 0) extras.getInt(Notification.EXTRA_PROGRESS, 0).toFloat() / max else null
 
         val priority = when {
+            recording != null -> Priority.TIMER
             n.category == Notification.CATEGORY_CALL -> Priority.CALL
             n.category == Notification.CATEGORY_ALARM ||
                 n.category == Notification.CATEGORY_STOPWATCH -> Priority.TIMER
@@ -131,7 +141,7 @@ class NotificationService : NotificationListenerService() {
 
         val ongoing = when (priority) {
             Priority.MEDIA -> true
-            Priority.PROGRESS, Priority.CALL, Priority.TIMER, Priority.NAVIGATION -> sbn.isOngoing
+            Priority.PROGRESS, Priority.CALL, Priority.TIMER, Priority.NAVIGATION -> sbn.isOngoing || recording != null
             else -> false
         }
         val kind = when (priority) {
@@ -144,8 +154,23 @@ class NotificationService : NotificationListenerService() {
         }
 
         val chrono = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) && n.`when` > 0
-        val chronoBase = if (chrono) SystemClock.elapsedRealtime() + (n.`when` - System.currentTimeMillis()) else null
-        val icon = iconFor(sbn)
+        val now = SystemClock.elapsedRealtime()
+        val countDown = extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
+        var chronoBase = if (chrono) now + (n.`when` - System.currentTimeMillis()) else null
+        // Banyak perekam tidak memakai chronometer: hitung sejak pertama terlihat.
+        if (chronoBase == null && recording != null) chronoBase = started.getOrPut(sbn.key) { now }
+        val total = if (kind == Kind.TIMER && countDown && chronoBase != null) {
+            max(totals[sbn.key] ?: 0L, chronoBase - now).also { totals[sbn.key] = it }
+        } else {
+            null
+        }
+        // Ikon besar navigasi biasanya panah belokan; ikon aplikasi diganti panah gambar sendiri.
+        val icon = when {
+            recording != null -> null
+            kind == Kind.NAVIGATION -> largeIcon(sbn)
+            else -> iconFor(sbn)
+        }
+        val actions = actionsFor(n, kind)
 
         return IslandItem(
             key = sbn.key,
@@ -161,10 +186,18 @@ class NotificationService : NotificationListenerService() {
             playing = playing,
             progress = progress?.coerceIn(0f, 1f),
             fromNotification = true,
-            actions = actionsFor(n, kind),
+            actions = actions,
             chronoBase = chronoBase,
-            chronoDown = extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN),
-            accent = if (kind == Kind.MEDIA) icon?.let(::accentOf) else null,
+            chronoDown = countDown,
+            totalMs = total,
+            scene = recording ?: if (paid) Scene.CARD else Scene.PLAIN,
+            // Panggilan berdering dan pembayaran terbuka sendiri.
+            autoExpand = paid || (kind == Kind.CALL && actions.any { isAnswerLabel(it.label) }),
+            accent = when {
+                recording != null -> 0xFFFF6B6B.toInt()
+                kind == Kind.MEDIA -> icon?.let(::accentOf)
+                else -> null
+            },
             glyph = when (kind) {
                 Kind.CALL -> Glyph.PHONE
                 Kind.NAVIGATION -> Glyph.NAV
@@ -172,7 +205,7 @@ class NotificationService : NotificationListenerService() {
                 else -> null
             },
             // Musik yang dijeda tetap ada sebentar, lalu menghilang.
-            ttlMs = if (kind == Kind.MEDIA && !playing) 30_000L else null,
+            ttlMs = if (kind == Kind.MEDIA && !playing) 30_000L else if (paid) 3_500L else null,
         )
     }
 
@@ -217,6 +250,10 @@ class NotificationService : NotificationListenerService() {
         val pixels = IntArray(144)
         small.getPixels(pixels, 0, 12, 0, 0, 12, 12)
         vividColor(pixels)
+    }.getOrNull()
+
+    private fun largeIcon(sbn: StatusBarNotification): Bitmap? = runCatching {
+        sbn.notification.getLargeIcon()?.loadDrawable(this)?.toBitmap(256)
     }.getOrNull()
 
     private fun iconFor(sbn: StatusBarNotification): Bitmap? = runCatching {

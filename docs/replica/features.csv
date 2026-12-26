@@ -1,0 +1,23 @@
+feature,area,priority,original,clone,notes
+Panggilan masuk (banner),panggilan,must,yes,yes,dari notifikasi panggilan
+Panggilan aktif (waktu + gelombang),panggilan,must,yes,yes,gelombang dekoratif
+Musik terbuka + keluaran suara,musik,must,yes,yes,panel keluaran tergantung HP
+Gelembung cair,gerak,must,yes,yes,
+Transisi lewat pil,gerak,must,yes,yes,
+Angka menggulung,gerak,should,yes,yes,
+Timer ringkas dan terbuka,alat,must,yes,yes,
+Perekam suara,rekaman,should,yes,yes,deteksi notifikasi perekam
+Rekam layar,rekaman,should,yes,yes,deteksi notifikasi perekam
+Navigasi,navigasi,should,yes,yes,dari notifikasi peta
+Pengisian daya dan baterai lemah,sistem,must,yes,yes,
+Senyap dan dering,sistem,should,yes,yes,
+Jangan ganggu,sistem,should,yes,yes,
+Headset tersambung,sistem,should,yes,yes,
+Indikator kamera dan mikrofon,sistem,should,yes,yes,
+Progres transfer,sistem,should,yes,yes,notifikasi berprogres
+Animasi buka kunci,sistem,could,yes,partial,hanya setelah terbuka; bukan pemindai wajah
+Kartu pembayaran,dompet,could,yes,partial,dari notifikasi dompet digital yang berhasil
+AirDrop,apple,skip,yes,no,fitur milik Apple
+Find My,apple,skip,yes,no,fitur milik Apple
+Kunci rumah di dompet,apple,skip,yes,no,fitur milik Apple
+Gabung panggilan bersama dan skor game,apple,skip,yes,no,tidak ada data di Android
